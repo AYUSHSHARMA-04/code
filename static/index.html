@@ -1,0 +1,414 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Charter Party Generator</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .step {
+            margin: 20px 0;
+            padding: 20px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            background: #fafafa;
+        }
+        .step h3 {
+            margin-top: 0;
+            color: #2c3e50;
+        }
+        .file-input {
+            margin: 10px 0;
+            padding: 10px;
+            border: 2px dashed #ccc;
+            border-radius: 5px;
+            text-align: center;
+        }
+        input[type="file"] {
+            margin: 10px 0;
+        }
+        button {
+            background: #3498db;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover {
+            background: #2980b9;
+        }
+        button:disabled {
+            background: #bdc3c7;
+            cursor: not-allowed;
+        }
+        .result {
+            margin: 15px 0;
+            padding: 15px;
+            border-radius: 5px;
+            background: #ecf0f1;
+            white-space: pre-wrap;
+            font-family: monospace;
+            font-size: 12px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .success {
+            border-left: 4px solid #27ae60;
+            background: #d5f4e6;
+        }
+        .error {
+            border-left: 4px solid #e74c3c;
+            background: #fadbd8;
+        }
+        .session-info {
+            background: #3498db;
+            color: white;
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+            text-align: center;
+        }
+        .changes-container {
+            max-height: 400px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 10px;
+            margin: 10px 0;
+        }
+        .change-item {
+            border: 1px solid #ccc;
+            margin: 10px 0;
+            padding: 15px;
+            border-radius: 5px;
+            background: white;
+        }
+        .change-header {
+            font-weight: bold;
+            color: #2c3e50;
+            margin-bottom: 10px;
+        }
+        .change-actions {
+            margin-top: 10px;
+        }
+        .accept-btn {
+            background: #27ae60;
+        }
+        .reject-btn {
+            background: #e74c3c;
+        }
+        .status {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 3px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+        .accepted {
+            background: #d5f4e6;
+            color: #27ae60;
+        }
+        .rejected {
+            background: #fadbd8;
+            color: #e74c3c;
+        }
+        .pending {
+            background: #fef9e7;
+            color: #f39c12;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🚢 Smart Charter Party Generator</h1>
+        
+        <!-- Step 1: Upload Files -->
+        <div class="step">
+            <h3>Step 1: Upload Documents</h3>
+            <div class="file-input">
+                <label for="baseCP">Base Charter Party (PDF/DOCX):</label><br>
+                <input type="file" id="baseCP" accept=".pdf,.docx,.doc">
+            </div>
+            <div class="file-input">
+                <label for="recap">Fixture Recap (PDF/DOCX):</label><br>
+                <input type="file" id="recap" accept=".pdf,.docx,.doc">
+            </div>
+            <button onclick="uploadFiles()">Upload & Process</button>
+            <div id="uploadResult" class="result" style="display:none;"></div>
+        </div>
+
+        <!-- Session Info -->
+        <div id="sessionInfo" class="session-info" style="display:none;">
+            Session ID: <span id="sessionId"></span>
+        </div>
+
+        <!-- Step 2: Map Changes -->
+        <div class="step">
+            <h3>Step 2: Map Changes with AI</h3>
+            <button id="mapChangesBtn" onclick="mapChanges()" disabled>Map Changes</button>
+            <div id="mapResult" class="result" style="display:none;"></div>
+            <div id="changesContainer" class="changes-container" style="display:none;"></div>
+        </div>
+
+        <!-- Step 3: Generate Summary -->
+        <div class="step">
+            <h3>Step 3: Generate Summary</h3>
+            <button id="summarizeBtn" onclick="summarize()" disabled>Generate Summary</button>
+            <div id="summaryResult" class="result" style="display:none;"></div>
+        </div>
+
+        <!-- Step 4: Export Documents -->
+        <div class="step">
+            <h3>Step 4: Export Final Documents</h3>
+            <button id="exportBtn" onclick="exportDocuments()" disabled>Export Documents</button>
+            <div id="exportResult" class="result" style="display:none;"></div>
+        </div>
+    </div>
+
+    <script>
+        let currentSessionId = null;
+        let mappedChanges = [];
+        let userDecisions = {};
+
+        const API_BASE = window.location.origin;
+
+        async function uploadFiles() {
+            const baseCPFile = document.getElementById('baseCP').files[0];
+            const recapFile = document.getElementById('recap').files[0];
+
+            if (!baseCPFile || !recapFile) {
+                showResult('uploadResult', 'Please select both files', 'error');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('base_cp', baseCPFile);
+            formData.append('recap', recapFile);
+
+            showResult('uploadResult', 'Uploading files...', 'success');
+
+            try {
+                console.log('Making request to:', `${API_BASE}/api/upload`);
+                const response = await fetch(`${API_BASE}/api/upload`, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                console.log('Response status:', response.status);
+                console.log('Response headers:', response.headers);
+
+                // Check if response is HTML (error page)
+                const contentType = response.headers.get('content-type');
+                if (!contentType || !contentType.includes('application/json')) {
+                    const textResponse = await response.text();
+                    console.error('Non-JSON response:', textResponse);
+                    throw new Error(`Server returned ${response.status}: ${textResponse.substring(0, 200)}`);
+                }
+
+                const result = await response.json();
+                
+                if (response.ok) {
+                    currentSessionId = result.session_id;
+                    document.getElementById('sessionId').textContent = currentSessionId;
+                    document.getElementById('sessionInfo').style.display = 'block';
+                    document.getElementById('mapChangesBtn').disabled = false;
+                    
+                    showResult('uploadResult', `✅ Files uploaded successfully!\n\nSession ID: ${result.session_id}\n\nBase CP Clauses: ${result.base_cp_clauses.length} clauses found\n\nRecap Text Preview:\n${result.recap_text.substring(0, 200)}...`, 'success');
+                } else {
+                    showResult('uploadResult', `❌ Upload failed: ${result.detail}`, 'error');
+                }
+            } catch (error) {
+                showResult('uploadResult', `❌ Error: ${error.message}`, 'error');
+            }
+        }
+
+        async function mapChanges() {
+            if (!currentSessionId) return;
+
+            showResult('mapResult', 'Mapping changes with AI...', 'success');
+
+            try {
+                console.log('Making map changes request for session:', currentSessionId);
+                const response = await fetch(`${API_BASE}/api/map_changes`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        session_id: currentSessionId
+                    })
+                });
+
+                console.log('Map changes response status:', response.status);
+                
+                // Check if response is HTML (error page)
+                const contentType = response.headers.get('content-type');
+                if (!contentType || !contentType.includes('application/json')) {
+                    const textResponse = await response.text();
+                    console.error('Non-JSON response:', textResponse);
+                    throw new Error(`Server returned ${response.status}: ${textResponse.substring(0, 200)}`);
+                }
+
+                const result = await response.json();
+                
+                if (response.ok) {
+                    mappedChanges = result.mapped_changes;
+                    document.getElementById('summarizeBtn').disabled = false;
+                    
+                    showResult('mapResult', `✅ Changes mapped successfully!\n\nFound ${mappedChanges.length} potential changes:`, 'success');
+                    displayChanges(mappedChanges);
+                } else {
+                    showResult('mapResult', `❌ Mapping failed: ${result.detail}`, 'error');
+                }
+            } catch (error) {
+                showResult('mapResult', `❌ Error: ${error.message}`, 'error');
+            }
+        }
+
+        function displayChanges(changes) {
+            const container = document.getElementById('changesContainer');
+            container.innerHTML = '';
+            container.style.display = 'block';
+
+            changes.forEach((change, index) => {
+                const changeDiv = document.createElement('div');
+                changeDiv.className = 'change-item';
+                changeDiv.innerHTML = `
+                    <div class="change-header">
+                        ${change.change_type.toUpperCase()}: ${change.recap_term}
+                        <span class="status pending" id="status-${change.temp_id}">PENDING</span>
+                    </div>
+                    <div><strong>Target:</strong> ${change.target_clause_number} - ${change.target_clause_heading}</div>
+                    <div><strong>Proposed Text:</strong></div>
+                    <div style="background: #f8f9fa; padding: 10px; margin: 5px 0; border-radius: 3px; font-family: monospace; font-size: 12px;">${change.proposed_text}</div>
+                    <div class="change-actions">
+                        <button class="accept-btn" onclick="setDecision('${change.temp_id}', 'accept')">✅ Accept</button>
+                        <button class="reject-btn" onclick="setDecision('${change.temp_id}', 'reject')">❌ Reject</button>
+                    </div>
+                `;
+                container.appendChild(changeDiv);
+            });
+        }
+
+        function setDecision(tempId, action) {
+            userDecisions[tempId] = action;
+            const statusElement = document.getElementById(`status-${tempId}`);
+            statusElement.className = `status ${action === 'accept' ? 'accepted' : 'rejected'}`;
+            statusElement.textContent = action === 'accept' ? 'ACCEPTED' : 'REJECTED';
+            
+            // Enable export button if we have decisions
+            if (Object.keys(userDecisions).length > 0) {
+                document.getElementById('exportBtn').disabled = false;
+            }
+        }
+
+        async function summarize() {
+            if (!currentSessionId) return;
+
+            showResult('summaryResult', 'Generating summary...', 'success');
+
+            try {
+                const response = await fetch(`${API_BASE}/api/summarize`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        session_id: currentSessionId
+                    })
+                });
+
+                const result = await response.json();
+                
+                if (response.ok) {
+                    showResult('summaryResult', `✅ Summary generated!\n\nChange Log:\n${result.change_log}\n\nFinal Summary:\n${result.final_summary}`, 'success');
+                } else {
+                    showResult('summaryResult', `❌ Summary failed: ${result.detail}`, 'error');
+                }
+            } catch (error) {
+                showResult('summaryResult', `❌ Error: ${error.message}`, 'error');
+            }
+        }
+
+        async function exportDocuments() {
+            if (!currentSessionId) return;
+
+            showResult('exportResult', 'Exporting documents...', 'success');
+
+            const userDecisionsList = Object.entries(userDecisions).map(([tempId, action]) => ({
+                temp_id: tempId,
+                action: action
+            }));
+
+            try {
+                const response = await fetch(`${API_BASE}/api/export`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        session_id: currentSessionId,
+                        user_decisions: userDecisionsList
+                    })
+                });
+
+                const result = await response.json();
+                
+                if (response.ok) {
+                    const downloadLinks = `
+✅ Export completed!
+
+Download Links:
+• Clean DOCX: ${API_BASE}${result.clean_docx_url}
+• Clean PDF: ${API_BASE}${result.clean_pdf_url}
+• Redline DOCX: ${API_BASE}${result.redline_docx_url}
+• Redline PDF: ${API_BASE}${result.redline_pdf_url}
+                    `;
+                    showResult('exportResult', downloadLinks, 'success');
+                } else {
+                    showResult('exportResult', `❌ Export failed: ${result.detail}`, 'error');
+                }
+            } catch (error) {
+                showResult('exportResult', `❌ Error: ${error.message}`, 'error');
+            }
+        }
+
+        function showResult(elementId, message, type) {
+            const resultDiv = document.getElementById(elementId);
+            resultDiv.textContent = message;
+            resultDiv.className = `result ${type}`;
+            resultDiv.style.display = 'block';
+        }
+
+        // Health check on page load
+        window.onload = async function() {
+            try {
+                const response = await fetch(`${API_BASE}/health`);
+                const result = await response.json();
+                console.log('Backend health:', result);
+            } catch (error) {
+                console.error('Backend not reachable:', error);
+            }
+        };
+    </script>
+</body>
+</html>

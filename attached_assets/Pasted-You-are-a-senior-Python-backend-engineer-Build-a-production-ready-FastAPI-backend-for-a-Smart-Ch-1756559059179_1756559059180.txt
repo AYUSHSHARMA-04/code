@@ -1,0 +1,178 @@
+You are a senior Python backend engineer. 
+Build a production-ready FastAPI backend for a “Smart Charter Party (CP) Generator”.
+
+## High-Level Requirements
+- Accept 2 uploads: (1) Base CP (Word/PDF), (2) Fixture Recap (Word/PDF).
+- If PDFs are uploaded, FIRST attempt high-fidelity conversion to DOCX (preserve formatting & layout).
+- Parse the Base CP into numbered clauses (keep headings + text).
+- Use Google Gemini (Generative AI) for:
+  - Mapping recap terms → CP clauses (“insert/modify/delete”).
+  - Change-log summary + final CP business summary.
+- Let client submit approve/reject decisions.
+- Generate two outputs:
+  1) Clean Final CP (accepted changes applied, no markup)
+  2) Redline CP (simulated track-changes: insertions underlined/colored, deletions strikethrough/colored)
+- Export both DOCX & PDF.
+- Robust logging, error handling, and modular code structure.
+
+## Tech & Structure
+- Python 3.11+, FastAPI, Uvicorn.
+- Packages: 
+  fastapi, uvicorn, pydantic, python-multipart, python-docx, pdfplumber, pymupdf (fitz), pdf2docx, docx2pdf, reportlab, google-generativeai, tenacity, python-dotenv
+- Files:
+  /app
+    main.py
+    models.py
+    config.py
+    routers/
+      upload.py
+      map_changes.py
+      summarize.py
+      export.py
+    services/
+      parser.py
+      converters.py
+      ai_client.py
+      merger.py
+      exporter.py
+      redact.py
+    utils/
+      clause_splitter.py
+      fileio.py
+      logging.py
+  requirements.txt
+  README.md
+  .env.example
+
+## Environment
+- Use GOOGLE_API_KEY from env.
+- Put config defaults in config.py; read from .env if present.
+
+## Conversion Rules (PDF → DOCX)
+- Try in order:
+  1) `pdf2docx` (layout=True) to produce a DOCX mirroring the PDF.
+  2) If available, attempt LibreOffice/soffice headless (`--convert-to docx`) as a fallback (detect via shutil.which).
+  3) If conversion fails, parse PDF text directly (PyMuPDF) AND preserve a parallel HTML for viewing (optional), but proceed with text-based pipeline.
+- Log which path was used.
+- For DOCX→PDF on export: try `docx2pdf`; fallback to LibreOffice headless; final fallback → generate a simple PDF wrapper with ReportLab (plain text).
+
+## Clause Parsing & Splitting
+- For DOCX: use python-docx; extract paragraphs; detect clause headings and numbers with regex:
+  - Clause number patterns: r'^(\\d+(?:\\.\\d+)*)[)\\.\\- ]'
+  - Headings: line immediately following a number OR inline after the number separated by space/hyphen.
+- Build an ordered list: [{number, heading, text}] where text aggregates until next numbered clause.
+- Keep original numbering and order.
+
+## AI (Gemini) Calls
+- Use `google-generativeai` SDK.
+- Two callable functions in services/ai_client.py:
+  - `map_changes(base_cp_clauses, recap_text) -> dict` 
+    • Extract key terms from recap (freight, laycan, demurrage, ports, cargo, quantity, load/discharge rates, NOR, force majeure, riders etc.)
+    • Map each term to “insert/modify/delete” and target clause (by number & heading) where applicable.
+    • Return JSON: { "mapped_changes": [ { "recap_term": "...", "target_clause_number": "5.1" | null, "target_clause_heading": "Freight" | null, "change_type": "modify|insert|delete", "proposed_text": "..." } ... ] }
+    • When change_type is modify or insert, produce `proposed_text` (clear, legally coherent).
+  - `summarize_changes(base_cp_clauses, recap_text, merged_cp_clauses) -> dict`
+    • Return { "change_log": "<bullets>", "final_summary": "<bullets>" }
+- Use Tenacity retries for API calls; fail gracefully with helpful messages.
+
+## Merging Logic
+- services/merger.py applies `mapped_changes` to base clauses into a “working draft” structure:
+  - modify: replace clause text (keep number/heading).
+  - insert: append at logical location (use heading similarity; else append under “Rider Clauses” at the end; auto-number as next suitable subclause).
+  - delete: mark clause for deletion.
+- Do NOT destroy original order; maintain list + index map.
+
+## Redline Simulation
+- python-docx does not support true tracked changes. Simulate:
+  - Insertions: underline and color (blue), optionally add prefix “(Inserted)”.
+  - Deletions: keep original text but apply strikethrough and color (red), optionally add “(Deleted)” tag.
+- For Clean Final CP: only accepted changes applied; no styling tags.
+
+## Endpoints
+1) POST `/upload`
+   - Form-data: `base_cp` (file), `recap` (file)
+   - Steps:
+     • Save uploads to /tmp/sessions/<uuid>/
+     • If file is PDF → convert to DOCX (using converters.py)
+     • Extract text from DOCX (parser.py)
+     • Split into clauses (utils/clause_splitter.py)
+     • Extract recap_text (for DOCX/PDF recap: same conversion rules)
+     • Persist a session.json with raw artifacts for subsequent steps.
+   - Returns: { session_id, base_cp_clauses, recap_text }
+
+2) POST `/map_changes`
+   - Body: { session_id } OR { base_cp_clauses, recap_text }
+   - If session_id given, load stored artifacts.
+   - Call `ai_client.map_changes(...)`
+   - Save `mapped_changes.json`
+   - Return { mapped_changes }
+
+3) POST `/summarize`
+   - Body: { session_id, merged_cp_clauses? }
+   - If only mapped_changes present, auto-merge with default “accept all” for preview (without styling); or accept `user_decisions`.
+   - Call `ai_client.summarize_changes(...)`
+   - Return { change_log, final_summary }
+
+4) POST `/export`
+   - Body: { session_id, user_decisions }
+     • user_decisions: [ { clause_number or temp_id, action: "accept"|"reject" } ... ] 
+       - For inserts: temp_id provided in mapped_changes; if accepted → include; if rejected → drop.
+       - For modifies: if rejected → keep original.
+       - For deletes: if accepted → remove; if rejected → keep.
+   - Produce:
+     • Clean Final CP (DOCX + PDF)
+     • Redline CP (DOCX + PDF) using simulated changes (underline/strikethrough/colors)
+   - Return: { clean_docx_url, clean_pdf_url, redline_docx_url, redline_pdf_url }
+
+## Data Models (Pydantic)
+- Clause: number:str|None, heading:str|None, text:str
+- UploadResponse: session_id:str, base_cp_clauses:list[Clause], recap_text:str
+- MapChangesResponse: mapped_changes:list[ChangeItem]
+- ChangeItem: recap_term:str, target_clause_number:str|None, target_clause_heading:str|None, change_type: Literal["insert","modify","delete"], proposed_text:str|None, temp_id:str
+- ExportRequest: session_id:str, user_decisions:list[Decision]
+- Decision: temp_id or target_clause_number, action: Literal["accept","reject"]
+
+## Implementation Notes
+- utils/fileio.py: safe_paths, write/read JSON, generate session folders.
+- utils/logging.py: configure RotatingFileHandler, log per session id.
+- services/converters.py:
+  - pdf_to_docx(input_pdf, output_docx): try pdf2docx; else try soffice; else raise.
+  - docx_to_pdf(input_docx, output_pdf): try docx2pdf; else soffice; else reportlab fallback (basic text).
+- services/parser.py:
+  - read_docx_text(path): returns all paragraphs; retain soft line breaks.
+  - build_clauses(text): regex detect numbered headings; assemble structured list; carry over formatting where possible (we only need plain text for AI/merge).
+- services/ai_client.py:
+  - init Gemini with GOOGLE_API_KEY
+  - system prompts engineered for contract mapping and summarization.
+  - robust JSON output (use fenced JSON and post-validate; if parse fails, re-ask model to correct to schema).
+- services/merger.py:
+  - apply_changes(base_clauses, mapped_changes, user_decisions=None, simulate_redline=False)
+  - for simulate_redline=True: apply formatting marks in the resulting DOCX creation step, not in plain text.
+- services/exporter.py:
+  - build_docx_from_clauses(clauses, style='clean'|'redline') using python-docx styles:
+    • For redline: inserted runs → underline + RGB(0,0,255); deleted runs → strikethrough + RGB(255,0,0) and keep original text prefixed/suffixed as needed.
+  - then produce PDFs.
+
+## Deliverables
+- Provide full code for all files listed above.
+- Provide requirements.txt with exact packages.
+- Provide README.md with:
+  - Setup (venv, pip install -r requirements.txt)
+  - Set GOOGLE_API_KEY in .env
+  - Run: uvicorn app.main:app --reload
+  - Example curl for each endpoint.
+- Include thorough docstrings, type hints, and comments.
+
+## Gemini Prompting (examples to embed in ai_client.py)
+- Mapping system message (few-shot inside code):
+  “You are a legal contract assistant for Charter Party (shipping). Extract key commercial terms from the recap and map them to the most relevant Base CP clauses. If a term is new, mark insert. If it changes an existing clause, mark modify and produce the full proposed text of the updated clause, preserving the legal meaning. If it removes content, mark delete. Output strict JSON per schema.”
+- Summarization system message:
+  “Summarize changes between Base CP and the merged draft. Then produce a business-facing summary of the final CP terms (concise bullets, no legalese). Output strict JSON {change_log, final_summary}.”
+
+## Bonus
+- Add CORS middleware for local frontend.
+- Add simple /health endpoint.
+- Add minimal in-memory rate limit (or note where to plug Redis).
+- Ensure all endpoints return meaningful 4xx/5xx messages.
+
+Please generate the entire codebase now, with all files and functions implemented as specified, ready to run.
